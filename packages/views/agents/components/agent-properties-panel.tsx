@@ -88,6 +88,7 @@ export function AgentPropertiesPanel({
   const appsEnabled = useFeatureEnabled(COMPOSIO_MCP_APPS_FLAG, false) && !qoderRuntime;
   const { byAgent: activityMap } = useWorkspaceActivityMap(wsId);
   const week = summarizeActivityWindow(activityMap.get(agent.id), 7);
+  const countedRuns = week.totalCompleted + week.totalFailed;
 
   const accessScope = effectiveAccessScope(
     agent.permission_mode,
@@ -197,8 +198,8 @@ export function AgentPropertiesPanel({
 
         <ObjectProperty label={t(($) => $.panel.runs_7d)}>
           <Value>
-            <span className="tabular-nums">{week.totalRuns}</span>
-            {week.totalRuns > 0 ? (
+            <span className="tabular-nums">{countedRuns}</span>
+            {week.successRate !== null ? (
               <>
                 <span className="text-faint-foreground" aria-hidden="true">·</span>
                 <SuccessRate rate={week.successRate} labelled />

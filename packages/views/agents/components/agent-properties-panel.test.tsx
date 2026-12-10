@@ -250,6 +250,23 @@ describe("AgentPropertiesPanel", () => {
     expect(screen.getByText("75% success")).toBeInTheDocument();
   });
 
+  it("shows the same counted runs as the success rate when some runs were cancelled", () => {
+    activityRef.current = new Map([["agent-1", activityToday(10, 1, 1)]]);
+    renderPanel(claude);
+
+    expect(screen.getByText("2")).toBeInTheDocument();
+    expect(screen.queryByText("10")).not.toBeInTheDocument();
+    expect(screen.getByText("50% success")).toBeInTheDocument();
+  });
+
+  it("shows zero counted runs and no rate when all runs were cancelled", () => {
+    activityRef.current = new Map([["agent-1", activityToday(8, 0, 0)]]);
+    renderPanel(claude);
+
+    expect(screen.getByText("0")).toBeInTheDocument();
+    expect(screen.queryByText(/% success/)).not.toBeInTheDocument();
+  });
+
   it("shows no success rate before the agent has run", () => {
     renderPanel(claude);
 
