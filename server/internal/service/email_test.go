@@ -64,7 +64,7 @@ func TestSMTPAuthWithFallback_FallsBackToLoginOnOffice365Style504(t *testing.T) 
 			errors.New("504 5.7.4 Unrecognized authentication type"),
 			nil,
 		},
-		authLine: "XOAUTH2 LOGIN",
+		authLine: "PLAIN LOGIN",
 	}
 	fallback, err := smtpAuthWithFallback(client, "smtp.office365.com", "user", "pass")
 	if !fallback {
@@ -78,6 +78,15 @@ func TestSMTPAuthWithFallback_FallsBackToLoginOnOffice365Style504(t *testing.T) 
 	}
 	if _, ok := client.authCalls[0].(*loginAuth); ok {
 		t.Fatalf("expected first auth attempt to remain PLAIN")
+	}
+}
+
+func TestSMTPAuthWithFallback_DoesNotRetryCredentialFailures(t *testing.T) {
+	wantErr := errors.New("535 Authentication credentials invalid")
+	client := &fakeSMTPAuthClient{authErrs: []error{wantErr}, authLine: "PLAIN LOGIN"}
+	fallback, err := smtpAuthWithFallback(client, "relay.example", "user", "pass")
+	if fallback || !errors.Is(err, wantErr) || len(client.authCalls) != 1 {
+		t.Fatalf("want original credential failure without fallback; got fallback=%t, calls=%d, err=%v", fallback, len(client.authCalls), err)
 	}
 }
 
@@ -506,9 +515,10 @@ type testSMTPServer struct {
 	// Auth mechs advertised in EHLO response (e.g. "LOGIN" or "PLAIN LOGIN")
 	AuthMechs string
 	// If true, AUTH PLAIN returns 504; otherwise it succeeds
-	RejectPlain  bool
-	ExpectedUser string
-	ExpectedPass string
+	RejectPlain    bool
+	PlainRejection string
+	ExpectedUser   string
+	ExpectedPass   string
 	// If true, advertise STARTTLS in EHLO
 	AdvertiseSTARTTLS bool
 }
@@ -575,6 +585,7 @@ func (s *testSMTPServer) handleConn(conn net.Conn) {
 		writeLine("250-AUTH " + s.AuthMechs)
 	}
 	writeLine("250 OK")
+	authenticated := false
 
 	// Read commands until QUIT
 	for {
@@ -588,9 +599,14 @@ func (s *testSMTPServer) handleConn(conn net.Conn) {
 		switch {
 		case strings.HasPrefix(upper, "AUTH PLAIN") || strings.HasPrefix(upper, "AUTH PLAIN "):
 			if s.RejectPlain {
-				writeLine("504 5.7.4 Unrecognized authentication type")
+				if s.PlainRejection != "" {
+					writeLine("%s", s.PlainRejection)
+				} else {
+					writeLine("504 5.7.4 Unrecognized authentication type")
+				}
 				continue
 			}
+			authenticated = true
 			writeLine("235 2.7.0 Auth succeeded")
 
 		case strings.HasPrefix(upper, "AUTH LOGIN"):
@@ -602,12 +618,17 @@ func (s *testSMTPServer) handleConn(conn net.Conn) {
 			passBytes, _ := base64.StdEncoding.DecodeString(strings.TrimSpace(passLine))
 
 			if string(userBytes) == s.ExpectedUser && string(passBytes) == s.ExpectedPass {
+				authenticated = true
 				writeLine("235 2.7.0 Auth succeeded")
 			} else {
 				writeLine("535 5.7.8 Auth failed")
 			}
 
 		case strings.HasPrefix(upper, "MAIL FROM:"):
+			if s.ExpectedUser != "" && !authenticated {
+				writeLine("530 Authentication required")
+				continue
+			}
 			writeLine("250 OK")
 
 		case strings.HasPrefix(upper, "RCPT TO:"):
@@ -661,6 +682,29 @@ func TestSendSMTP_FallbackReconnectsAndAuthsWithLOGIN(t *testing.T) {
 	err := s.sendSMTP("to@example.com", "Test Subject", "<p>Hello</p>")
 	if err != nil {
 		t.Fatalf("sendSMTP failed: %v", err)
+	}
+}
+
+func TestSendSMTP_UsesAdvertisedLOGINWhenPLAINIsUnavailable(t *testing.T) {
+	srv, cleanup := startTestSMTPServer(t, testSMTPServer{
+		AuthMechs:      "LOGIN",
+		RejectPlain:    true,
+		PlainRejection: "504 PLAIN authentication mechanism not supported",
+		ExpectedUser:   "testuser",
+		ExpectedPass:   "testpass",
+	})
+	defer cleanup()
+	host, port, _ := net.SplitHostPort(srv.Addr)
+
+	s := &EmailService{
+		fromEmail:    "from@example.com",
+		smtpHost:     host,
+		smtpPort:     port,
+		smtpUsername: "testuser",
+		smtpPassword: "testpass",
+	}
+	if err := s.sendSMTP("to@example.com", "Test Subject", "<p>Hello</p>"); err != nil {
+		t.Fatalf("sendSMTP via LOGIN-only relay: %v", err)
 	}
 }
 

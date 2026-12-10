@@ -108,6 +108,22 @@ func (a *loginAuth) Next(fromServer []byte, more bool) ([]byte, error) {
 }
 
 func smtpAuthWithFallback(c smtpAuthClient, host, username, password string) (bool, error) {
+	_, mechanisms := c.Extension("AUTH")
+	var supportsPlain, supportsLogin bool
+	for _, mechanism := range strings.Fields(mechanisms) {
+		switch strings.ToUpper(mechanism) {
+		case "PLAIN":
+			supportsPlain = true
+		case "LOGIN":
+			supportsLogin = true
+		}
+	}
+	// Use the relay's advertised LOGIN mechanism directly when PLAIN is
+	// unavailable. PLAIN remains preferred when both are advertised.
+	if supportsLogin && !supportsPlain {
+		return false, c.Auth(&loginAuth{username: username, password: password, host: host})
+	}
+
 	plainErr := c.Auth(smtp.PlainAuth("", username, password, host))
 	if plainErr == nil {
 		return false, nil
@@ -118,8 +134,7 @@ func smtpAuthWithFallback(c smtpAuthClient, host, username, password string) (bo
 		return false, plainErr
 	}
 
-	ok, authLine := c.Extension("AUTH")
-	if !ok || !strings.Contains(strings.ToUpper(authLine), "LOGIN") {
+	if !supportsLogin {
 		return false, plainErr
 	}
 	return true, plainErr
